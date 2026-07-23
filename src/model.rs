@@ -41,6 +41,21 @@ impl InkStroke {
             ws.push(w_at(0));
         }
         for i in 1..n - 1 {
+            // A sharp direction change is a corner the hand drew on purpose
+            // (zigzags, letter cusps) — keep the vertex instead of curving it.
+            let d1 = self.points[i] - self.points[i - 1];
+            let d2 = self.points[i + 1] - self.points[i];
+            if d1.length() > f32::EPSILON
+                && d2.length() > f32::EPSILON
+                && d1.normalized().dot(d2.normalized()) < 0.34
+            {
+                // turn sharper than ~70 degrees
+                pts.push(self.points[i]);
+                if has_w {
+                    ws.push(w_at(i));
+                }
+                continue;
+            }
             let a = mid(self.points[i - 1], self.points[i]);
             let b = self.points[i]; // control
             let c = mid(self.points[i], self.points[i + 1]);
@@ -392,6 +407,32 @@ mod tests {
         for p in &smooth.points {
             let r = p.to_vec2().length();
             assert!((96.0..=101.0).contains(&r), "r={r}");
+        }
+    }
+
+    /// Deliberate zigzag corners (near-reversals) must survive smoothing.
+    #[test]
+    fn smoothing_keeps_sharp_corners() {
+        let points = vec![
+            pos2(0.0, 0.0),
+            pos2(20.0, 40.0),
+            pos2(40.0, 0.0),
+            pos2(60.0, 40.0),
+            pos2(80.0, 0.0),
+        ];
+        let raw = InkStroke {
+            points,
+            color: Color32::BLACK,
+            width: 3.0,
+            widths: Vec::new(),
+        };
+        let smooth = raw.smoothed();
+        // Each apex vertex must still be present, exactly.
+        for apex in [pos2(20.0, 40.0), pos2(40.0, 0.0), pos2(60.0, 40.0)] {
+            assert!(
+                smooth.points.iter().any(|p| (*p - apex).length() < 0.01),
+                "apex {apex:?} was rounded away"
+            );
         }
     }
 }
