@@ -20,6 +20,60 @@ impl InkStroke {
     pub fn max_width(&self) -> f32 {
         self.widths.iter().copied().fold(self.width, f32::max)
     }
+
+    /// Smooth frame-rate sampling artifacts into a rounded curve: a quadratic
+    /// bezier through consecutive segment midpoints, with the raw sample as
+    /// control point. Cuts corners into small arcs and never overshoots the
+    /// hand's actual path. Widths are interpolated along the same curve.
+    pub fn smoothed(&self) -> InkStroke {
+        let n = self.points.len();
+        if n < 3 {
+            return self.clone();
+        }
+        let has_w = self.widths.len() == n;
+        let w_at = |i: usize| if has_w { self.widths[i] } else { 0.0 };
+        let mid = |a: Pos2, b: Pos2| pos2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+
+        let mut pts: Vec<Pos2> = Vec::with_capacity(n * 3);
+        let mut ws: Vec<f32> = Vec::with_capacity(if has_w { n * 3 } else { 0 });
+        pts.push(self.points[0]);
+        if has_w {
+            ws.push(w_at(0));
+        }
+        for i in 1..n - 1 {
+            let a = mid(self.points[i - 1], self.points[i]);
+            let b = self.points[i]; // control
+            let c = mid(self.points[i], self.points[i + 1]);
+            let (wa, wb, wc) = (
+                (w_at(i - 1) + w_at(i)) * 0.5,
+                w_at(i),
+                (w_at(i) + w_at(i + 1)) * 0.5,
+            );
+            let segs = (((b - a).length() + (c - b).length()) / 2.0).round() as usize;
+            let segs = segs.clamp(1, 12);
+            for s in 1..=segs {
+                let t = s as f32 / segs as f32;
+                let u = 1.0 - t;
+                pts.push(pos2(
+                    u * u * a.x + 2.0 * u * t * b.x + t * t * c.x,
+                    u * u * a.y + 2.0 * u * t * b.y + t * t * c.y,
+                ));
+                if has_w {
+                    ws.push(u * u * wa + 2.0 * u * t * wb + t * t * wc);
+                }
+            }
+        }
+        pts.push(self.points[n - 1]);
+        if has_w {
+            ws.push(w_at(n - 1));
+        }
+        InkStroke {
+            points: pts,
+            color: self.color,
+            width: self.width,
+            widths: ws,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,5 +345,53 @@ pub fn default_note() -> StickyNote {
         size: vec2(170.0, 170.0),
         text: String::new(),
         color: Color32::from_rgb(255, 242, 130), // classic yellow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A coarse 12-gon "fast circle" must come out of smoothing with gentle,
+    /// continuous turns instead of 30-degree corners at each sample.
+    #[test]
+    fn smoothing_rounds_coarse_circle() {
+        let n = 12;
+        let points: Vec<Pos2> = (0..=n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                pos2(100.0 * a.cos(), 100.0 * a.sin())
+            })
+            .collect();
+        let raw = InkStroke {
+            points,
+            color: Color32::BLACK,
+            width: 3.0,
+            widths: Vec::new(),
+        };
+        let max_turn = |s: &InkStroke| {
+            s.points
+                .windows(3)
+                .map(|w| {
+                    let d1 = (w[1] - w[0]).normalized();
+                    let d2 = (w[2] - w[1]).normalized();
+                    d1.dot(d2).clamp(-1.0, 1.0).acos().to_degrees()
+                })
+                .fold(0.0f32, f32::max)
+        };
+        assert!(max_turn(&raw) > 25.0, "raw polygon should have sharp corners");
+
+        let smooth = raw.smoothed();
+        assert!(smooth.points.len() > raw.points.len() * 3);
+        assert!(
+            max_turn(&smooth) < 10.0,
+            "smoothed turn {} deg",
+            max_turn(&smooth)
+        );
+        // Stays on the hand's path: radius within the chord-midpoint band.
+        for p in &smooth.points {
+            let r = p.to_vec2().length();
+            assert!((96.0..=101.0).contains(&r), "r={r}");
+        }
     }
 }

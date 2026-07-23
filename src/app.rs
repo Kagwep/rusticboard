@@ -1133,7 +1133,8 @@ impl WhiteboardApp {
         self.paint_elements(&painter, &cam);
 
         if let Some(s) = &self.current_stroke {
-            paint_ink(&painter, &cam, s);
+            // Preview with the same smoothing that gets baked on release.
+            paint_ink(&painter, &cam, &s.smoothed());
         }
         if let (Some(start), Some(end)) = (self.shape_start, world) {
             if response.dragged_by(PointerButton::Primary) {
@@ -1245,31 +1246,51 @@ impl WhiteboardApp {
                             .input(|i| i.pointer.press_origin())
                             .map(|p| cam.to_world(p))
                             .unwrap_or(w);
-                        let mut points = vec![origin];
-                        if (w - origin).length() * self.zoom > 1.2 {
-                            points.push(w);
-                        }
+                        // The dragged branch below appends this frame's pointer
+                        // events, which include the path from the origin here.
                         // The pen lands before it moves: start bold, like ink pooling.
                         self.ink_ema = Self::INK_BOLD;
                         let widths = if pen {
-                            vec![width * self.ink_ema; points.len()]
+                            vec![width * self.ink_ema]
                         } else {
                             Vec::new()
                         };
-                        self.current_stroke = Some(InkStroke { points, color, width, widths });
+                        self.current_stroke = Some(InkStroke {
+                            points: vec![origin],
+                            color,
+                            width,
+                            widths,
+                        });
                     }
                 }
                 if response.dragged_by(PointerButton::Primary) {
                     let factor = self.ink_width_factor(ui);
-                    if let (Some(stroke), Some(w)) = (self.current_stroke.as_mut(), world) {
-                        let far_enough = stroke
-                            .points
-                            .last()
-                            .map_or(true, |l| (*l - w).length() * self.zoom > 1.2);
-                        if far_enough {
-                            stroke.points.push(w);
-                            if pen {
-                                stroke.widths.push(width * factor);
+                    // Every OS pointer event this frame, not just the frame's
+                    // final position — fast motion otherwise leaves long
+                    // straight segments ("cornery" strokes).
+                    let mut moves: Vec<Pos2> = ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter_map(|e| match e {
+                                egui::Event::PointerMoved(p) => Some(cam.to_world(*p)),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                    if let Some(w) = world {
+                        moves.push(w); // fallback for frames without move events
+                    }
+                    if let Some(stroke) = self.current_stroke.as_mut() {
+                        for w in moves {
+                            let far_enough = stroke
+                                .points
+                                .last()
+                                .map_or(true, |l| (*l - w).length() * self.zoom > 1.2);
+                            if far_enough {
+                                stroke.points.push(w);
+                                if pen {
+                                    stroke.widths.push(width * factor);
+                                }
                             }
                         }
                     }
@@ -1277,7 +1298,9 @@ impl WhiteboardApp {
                 if response.drag_stopped_by(PointerButton::Primary) {
                     if let Some(stroke) = self.current_stroke.take() {
                         self.snapshot();
-                        self.elements.push(Element::Ink(stroke));
+                        // Bake the smoothing so rendering, hit-testing and
+                        // export all see the rounded curve.
+                        self.elements.push(Element::Ink(stroke.smoothed()));
                     }
                 }
                 if response.clicked() {
