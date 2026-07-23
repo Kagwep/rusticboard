@@ -160,10 +160,23 @@ pub fn to_svg(elements: &[Element]) -> Option<String> {
                         s,
                         r#"<circle cx="{:.1}" cy="{:.1}" r="{:.1}" fill="{}" fill-opacity="{:.3}"/>"#,
                         p.x, p.y,
-                        (ink.width / 2.0).max(0.5),
+                        (ink.max_width() / 2.0).max(0.5),
                         css(ink.color),
                         alpha(ink.color)
                     );
+                } else if ink.widths.len() == ink.points.len() {
+                    // Velocity-sensitive ink: one round-capped segment per pair,
+                    // each at its own width.
+                    for (pw, seg) in ink.widths.windows(2).zip(ink.points.windows(2)) {
+                        let _ = write!(
+                            s,
+                            r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="{}" stroke-opacity="{:.3}" stroke-width="{:.1}" stroke-linecap="round"/>"#,
+                            seg[0].x, seg[0].y, seg[1].x, seg[1].y,
+                            css(ink.color),
+                            alpha(ink.color),
+                            (pw[0] + pw[1]) * 0.5
+                        );
+                    }
                 } else {
                     let pts: String = ink
                         .points

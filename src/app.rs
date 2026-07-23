@@ -123,6 +123,8 @@ pub struct WhiteboardApp {
 
     // Transient interaction state
     current_stroke: Option<InkStroke>,
+    /// Smoothed velocity→width factor for the in-progress pen stroke.
+    ink_ema: f32,
     shape_start: Option<Pos2>,
     selected: Option<usize>,
     editing: Option<usize>,
@@ -175,6 +177,7 @@ impl WhiteboardApp {
             pan: Vec2::ZERO,
             zoom: 1.0,
             current_stroke: None,
+            ink_ema: 1.0,
             shape_start: None,
             selected: None,
             editing: None,
@@ -1169,6 +1172,20 @@ impl WhiteboardApp {
             }
         }
 
+        // Pen/highlighter cursor: a dot previewing the stroke color and width
+        if matches!(self.tool, Tool::Pen | Tool::Highlighter) {
+            if let Some(p) = response.hover_pos() {
+                let (color, width) = if self.tool == Tool::Pen {
+                    (self.pen_color, self.pen_width)
+                } else {
+                    (self.hl_color, self.hl_width)
+                };
+                let r = (width * cam.zoom * 0.5).max(2.0);
+                painter.circle_filled(p, r, color);
+                painter.circle_stroke(p, r, Stroke::new(1.0, Color32::from_gray(120)));
+            }
+        }
+
         // Text-editing overlay (drawn last => on top, receives input first)
         self.editing_overlay(ui, &cam);
 
@@ -1178,13 +1195,29 @@ impl WhiteboardApp {
         } else {
             match self.tool {
                 Tool::Select => egui::CursorIcon::Default,
-                Tool::Eraser => egui::CursorIcon::None,
+                Tool::Eraser | Tool::Pen | Tool::Highlighter => egui::CursorIcon::None,
                 _ => egui::CursorIcon::Crosshair,
             }
         };
         if response.hovered() {
             ui.ctx().set_cursor_icon(cursor);
         }
+    }
+
+    /// Velocity-sensitive ink: slow, deliberate strokes lay down bold ink,
+    /// fast flicks thin out — like a real felt pen, no pressure hardware needed.
+    const INK_BOLD: f32 = 1.45; // width factor when the pen dwells
+    const INK_THIN: f32 = 0.60; // width factor at speed
+    const INK_V_REF: f32 = 900.0; // screen px/s at which thinning saturates
+
+    /// Current target width factor from pointer speed, smoothed so the
+    /// outline doesn't jitter sample to sample.
+    fn ink_width_factor(&mut self, ui: &egui::Ui) -> f32 {
+        let vel = ui.input(|i| i.pointer.velocity()).length();
+        let target =
+            Self::INK_THIN + (Self::INK_BOLD - Self::INK_THIN) * (-vel / Self::INK_V_REF).exp();
+        self.ink_ema += 0.3 * (target - self.ink_ema);
+        self.ink_ema
     }
 
     fn interact(
@@ -1201,16 +1234,33 @@ impl WhiteboardApp {
                 } else {
                     (translucent(self.hl_color, 90), self.hl_width)
                 };
+                let pen = self.tool == Tool::Pen;
                 if response.drag_started_by(PointerButton::Primary) {
                     if let Some(w) = world {
-                        self.current_stroke = Some(InkStroke {
-                            points: vec![w],
-                            color,
-                            width,
-                        });
+                        // egui only reports drag_started after the pointer has
+                        // moved past its click-vs-drag threshold, so `w` is
+                        // already a few px from the press. Seed the stroke with
+                        // the actual press position to avoid a gap.
+                        let origin = ui
+                            .input(|i| i.pointer.press_origin())
+                            .map(|p| cam.to_world(p))
+                            .unwrap_or(w);
+                        let mut points = vec![origin];
+                        if (w - origin).length() * self.zoom > 1.2 {
+                            points.push(w);
+                        }
+                        // The pen lands before it moves: start bold, like ink pooling.
+                        self.ink_ema = Self::INK_BOLD;
+                        let widths = if pen {
+                            vec![width * self.ink_ema; points.len()]
+                        } else {
+                            Vec::new()
+                        };
+                        self.current_stroke = Some(InkStroke { points, color, width, widths });
                     }
                 }
                 if response.dragged_by(PointerButton::Primary) {
+                    let factor = self.ink_width_factor(ui);
                     if let (Some(stroke), Some(w)) = (self.current_stroke.as_mut(), world) {
                         let far_enough = stroke
                             .points
@@ -1218,6 +1268,9 @@ impl WhiteboardApp {
                             .map_or(true, |l| (*l - w).length() * self.zoom > 1.2);
                         if far_enough {
                             stroke.points.push(w);
+                            if pen {
+                                stroke.widths.push(width * factor);
+                            }
                         }
                     }
                 }
@@ -1230,10 +1283,17 @@ impl WhiteboardApp {
                 if response.clicked() {
                     if let Some(w) = world {
                         self.snapshot();
+                        // A deliberate tap gets the bold dwell width.
+                        let widths = if pen {
+                            vec![width * Self::INK_BOLD]
+                        } else {
+                            Vec::new()
+                        };
                         self.elements.push(Element::Ink(InkStroke {
                             points: vec![w],
                             color,
                             width,
+                            widths,
                         }));
                     }
                 }
@@ -1261,7 +1321,12 @@ impl WhiteboardApp {
 
             Tool::Shape => {
                 if response.drag_started_by(PointerButton::Primary) {
-                    self.shape_start = world;
+                    // Anchor at the actual press position, not where the
+                    // pointer is once egui decides this is a drag.
+                    self.shape_start = ui
+                        .input(|i| i.pointer.press_origin())
+                        .map(|p| cam.to_world(p))
+                        .or(world);
                 }
                 if response.drag_stopped_by(PointerButton::Primary) {
                     if let (Some(start), Some(end)) = (self.shape_start.take(), world) {
@@ -1613,11 +1678,24 @@ fn load_texture(ctx: &egui::Context, id: u64, data: &[u8]) -> Option<TextureHand
 
 fn paint_ink(painter: &egui::Painter, cam: &Camera, s: &InkStroke) {
     if s.points.len() == 1 {
+        let w = s.widths.first().copied().unwrap_or(s.width);
         painter.circle_filled(
             cam.to_screen(s.points[0]),
-            (s.width / 2.0).max(0.5) * cam.zoom,
+            (w / 2.0).max(0.5) * cam.zoom,
             s.color,
         );
+    } else if s.widths.len() == s.points.len() && s.color.a() == 255 {
+        // Velocity-sensitive ink: each segment at its own width, with filled
+        // circles at every point as round caps/joints so seams don't show.
+        // (Opaque colors only — overlaps would double-blend translucent ink.)
+        let pts: Vec<Pos2> = s.points.iter().map(|p| cam.to_screen(*p)).collect();
+        for i in 0..pts.len() - 1 {
+            let w = (s.widths[i] + s.widths[i + 1]) * 0.5 * cam.zoom;
+            painter.line_segment([pts[i], pts[i + 1]], Stroke::new(w, s.color));
+        }
+        for (p, w) in pts.iter().zip(&s.widths) {
+            painter.circle_filled(*p, (w * 0.5 * cam.zoom).max(0.5), s.color);
+        }
     } else {
         let pts: Vec<Pos2> = s.points.iter().map(|p| cam.to_screen(*p)).collect();
         painter.add(egui::Shape::line(

@@ -9,6 +9,17 @@ pub struct InkStroke {
     pub points: Vec<Pos2>,
     pub color: Color32,
     pub width: f32,
+    /// Per-point widths (world units) for velocity-sensitive pen ink.
+    /// Empty (e.g. highlighter, files from older versions) = uniform `width`.
+    #[serde(default)]
+    pub widths: Vec<f32>,
+}
+
+impl InkStroke {
+    /// Widest point of the stroke (`width` if uniform).
+    pub fn max_width(&self) -> f32 {
+        self.widths.iter().copied().fold(self.width, f32::max)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +186,7 @@ impl Element {
                 for p in &s.points {
                     r.extend_with(*p);
                 }
-                r.expand(s.width / 2.0)
+                r.expand(s.max_width() / 2.0)
             }
             Element::Shape(s) => Rect::from_two_pos(s.start, s.end).expand(s.width / 2.0),
             Element::Note(n) => Rect::from_min_size(n.pos, n.size),
@@ -191,7 +202,7 @@ impl Element {
     pub fn hit(&self, p: Pos2, tol: f32) -> bool {
         match self {
             Element::Ink(s) => {
-                let reach = s.width / 2.0 + tol;
+                let reach = s.max_width() / 2.0 + tol;
                 if s.points.len() == 1 {
                     return (p - s.points[0]).length() <= reach;
                 }
