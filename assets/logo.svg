@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- board -->
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="#faf6f0"/>
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="none" stroke="#b7410e" stroke-width="14"/>
+  <!-- sticky note, slightly tilted -->
+  <g transform="rotate(7 178 176)">
+    <rect x="138" y="136" width="80" height="80" rx="10" fill="#ffd95e"/>
+    <path d="M198 216 L218 196 L218 216 Z" fill="#e0b33a"/>
+  </g>
+  <!-- rust-orange ink stroke -->
+  <path d="M46 158 C 66 84, 106 76, 118 116 C 128 150, 150 118, 172 92 C 184 78, 200 68, 212 66"
+        fill="none" stroke="#b7410e" stroke-width="22" stroke-linecap="round"/>
+  <!-- pen nib dot at stroke start -->
+  <circle cx="46" cy="158" r="15" fill="#2b2b2b"/>
+</svg>

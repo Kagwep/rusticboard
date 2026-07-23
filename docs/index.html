@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustic Whiteboard — a fast, free whiteboard for your desktop</title>
+<meta name="description" content="Rustic Whiteboard is a free, open-source infinite-canvas whiteboard for Windows, Mac and Linux. Pen, shapes, sticky notes, images, export to PNG/PDF. No account, works offline.">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --accent: #b7410e;
+    --accent-dark: #93340b;
+    --ink: #2b2420;
+    --cream: #faf6f0;
+    --card: #ffffff;
+    --note: #ffd95e;
+    --muted: #7a6f66;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: var(--cream);
+    color: var(--ink);
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
+
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 0;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; }
+  .brand img { width: 40px; height: 40px; }
+  header nav a {
+    color: var(--muted); text-decoration: none; margin-left: 22px; font-size: .95rem;
+  }
+  header nav a:hover { color: var(--accent); }
+
+  .hero { text-align: center; padding: 56px 0 30px; }
+  .hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.15; letter-spacing: -.5px; }
+  .hero h1 em { color: var(--accent); font-style: normal; }
+  .hero p.sub { margin: 18px auto 0; max-width: 560px; color: var(--muted); font-size: 1.12rem; }
+
+  .cta { margin-top: 34px; }
+  .btn {
+    display: inline-block; background: var(--accent); color: #fff;
+    padding: 16px 34px; border-radius: 14px; text-decoration: none;
+    font-size: 1.15rem; font-weight: 600;
+    box-shadow: 0 6px 18px rgba(183, 65, 14, .35);
+    transition: transform .12s, background .12s;
+  }
+  .btn:hover { background: var(--accent-dark); transform: translateY(-2px); }
+  .cta .ver { display: block; margin-top: 10px; color: var(--muted); font-size: .88rem; }
+  .others { margin-top: 14px; font-size: .95rem; color: var(--muted); }
+  .others a { color: var(--accent); text-decoration: none; margin: 0 7px; white-space: nowrap; }
+  .others a:hover { text-decoration: underline; }
+
+  .board-art { margin: 48px auto 0; max-width: 760px; display: block; width: 100%; height: auto;
+    filter: drop-shadow(0 14px 30px rgba(43, 36, 32, .16)); }
+
+  .features { padding: 64px 0 10px; }
+  .features h2, .install h2 { text-align: center; font-size: 1.7rem; margin-bottom: 30px; }
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px;
+  }
+  .card {
+    background: var(--card); border-radius: 16px; padding: 22px;
+    border: 1px solid #eee4d8;
+  }
+  .card .emoji { font-size: 1.6rem; }
+  .card h3 { margin: 8px 0 4px; font-size: 1.05rem; }
+  .card p { color: var(--muted); font-size: .95rem; }
+
+  .install { padding: 56px 0; }
+  .install .card { margin-bottom: 14px; }
+  .install .card h3 { display: flex; align-items: center; gap: 8px; }
+  .install code {
+    background: #f3ece2; border-radius: 6px; padding: 2px 7px; font-size: .9em;
+  }
+
+  footer {
+    border-top: 1px solid #eee4d8; padding: 28px 0 40px; text-align: center;
+    color: var(--muted); font-size: .9rem;
+  }
+  footer a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand"><img src="icon.png" alt=""> Rustic Whiteboard</div>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#install">Install help</a>
+      <a id="nav-github" href="#">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <h1>The whiteboard that lives<br>on <em>your</em> desktop.</h1>
+    <p class="sub">Draw, sketch, and stick notes on an infinite canvas. Free and open-source.
+       No account. No cloud. Works offline. Opens in under a second.</p>
+
+    <div class="cta">
+      <a id="main-dl" class="btn" href="#">Download for Windows</a>
+      <span class="ver" id="ver">Free · Windows, macOS &amp; Linux</span>
+      <div class="others" id="others"></div>
+    </div>
+
+    <!-- decorative board preview -->
+    <svg class="board-art" viewBox="0 0 760 380" role="img" aria-label="Whiteboard preview">
+      <defs>
+        <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1.6" fill="#e2d8ca"/>
+        </pattern>
+      </defs>
+      <rect x="4" y="4" width="752" height="372" rx="18" fill="#ffffff" stroke="#eadfd2"/>
+      <rect x="4" y="4" width="752" height="372" rx="18" fill="url(#dots)"/>
+      <path d="M70 260 C 120 120, 200 110, 240 180 C 275 240, 330 160, 400 120"
+            fill="none" stroke="#b7410e" stroke-width="10" stroke-linecap="round"/>
+      <path d="M90 300 C 200 280, 300 320, 420 295" fill="none" stroke="#ffe100"
+            stroke-width="20" stroke-linecap="round" opacity=".45"/>
+      <g transform="rotate(5 545 120)">
+        <rect x="490" y="70" width="110" height="110" rx="10" fill="#ffd95e"/>
+        <text x="507" y="112" font-size="17" font-family="Segoe UI, sans-serif" fill="#5b4a12">Ship it</text>
+        <text x="507" y="136" font-size="17" font-family="Segoe UI, sans-serif" fill="#5b4a12">today ✔</text>
+      </g>
+      <g transform="rotate(-4 610 265)">
+        <rect x="550" y="210" width="110" height="110" rx="10" fill="#c8f0f0"/>
+        <text x="567" y="252" font-size="17" font-family="Segoe UI, sans-serif" fill="#134e4e">draw</text>
+        <text x="567" y="276" font-size="17" font-family="Segoe UI, sans-serif" fill="#134e4e">anything</text>
+      </g>
+      <rect x="120" y="70" width="150" height="80" rx="8" fill="none" stroke="#0078d7" stroke-width="5"/>
+      <line x1="290" y1="230" x2="420" y2="230" stroke="#107c10" stroke-width="6" stroke-linecap="round"/>
+      <path d="M400 214 L 424 230 L 400 246" fill="none" stroke="#107c10" stroke-width="6"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </section>
+
+  <section class="features" id="features">
+    <h2>Everything a whiteboard should do</h2>
+    <div class="grid">
+      <div class="card"><div class="emoji">🖊️</div><h3>Pen &amp; highlighter</h3>
+        <p>Smooth freehand ink with any color and width, plus a translucent highlighter.</p></div>
+      <div class="card"><div class="emoji">🗒️</div><h3>Sticky notes &amp; text</h3>
+        <p>Drop notes in six pastel colors, type anywhere, move and resize freely.</p></div>
+      <div class="card"><div class="emoji">🔷</div><h3>Shapes &amp; arrows</h3>
+        <p>Nine shapes — rectangles to hexagons, arrows and double arrows, filled or outlined.</p></div>
+      <div class="card"><div class="emoji">🖼️</div><h3>Images</h3>
+        <p>Paste screenshots with Ctrl+V or drag &amp; drop photos straight onto the board.</p></div>
+      <div class="card"><div class="emoji">📤</div><h3>Export anywhere</h3>
+        <p>One click to PNG, SVG, PDF, or a self-contained web page you can share.</p></div>
+      <div class="card"><div class="emoji">🔒</div><h3>Private by design</h3>
+        <p>Boards are files on your computer. No account, no telemetry, works fully offline.</p></div>
+    </div>
+  </section>
+
+  <section class="install" id="install">
+    <h2>First-launch tips</h2>
+    <div class="card">
+      <h3>🪟 Windows</h3>
+      <p>Run the <code>.msi</code>. If SmartScreen shows “Windows protected your PC”, click
+         <strong>More info → Run anyway</strong> — the app is open-source and unsigned, that's all.
+         You'll get a desktop and Start-menu shortcut.</p>
+    </div>
+    <div class="card">
+      <h3>🍎 macOS</h3>
+      <p>Open the <code>.dmg</code> and drag Rustic Whiteboard into Applications. First launch:
+         <strong>right-click the app → Open → Open</strong> (needed once for unsigned apps).</p>
+    </div>
+    <div class="card">
+      <h3>🐧 Linux</h3>
+      <p>AppImage: make it executable (<code>chmod +x</code> or Properties → “Allow executing”)
+         and double-click. Ubuntu/Debian users can install the <code>.deb</code> instead.</p>
+    </div>
+  </section>
+
+  <footer>
+    <p>Rustic Whiteboard is free, MIT-licensed open source, written in Rust.</p>
+    <p><a id="foot-github" href="#">Source code &amp; all releases on GitHub</a></p>
+  </footer>
+</div>
+
+<script>
+  const REPO = "Kagwep/rusticboard";
+
+  const base = `https://github.com/${REPO}/releases/latest/download/`;
+  const DL = {
+    windows: { label: "Download for Windows", file: "rustic-whiteboard-windows-x64.msi" },
+    mac:     { label: "Download for Mac",     file: "rustic-whiteboard-macos.dmg" },
+    linux:   { label: "Download for Linux",   file: "rustic-whiteboard-linux-x86_64.AppImage" },
+    deb:     { label: "Linux .deb",           file: "rustic-whiteboard-linux-amd64.deb" },
+  };
+
+  const ua = navigator.userAgent;
+  let os = "windows";
+  if (/Mac/i.test(ua)) os = "mac";
+  else if (/Linux/i.test(ua) && !/Android/i.test(ua)) os = "linux";
+
+  const main = document.getElementById("main-dl");
+  main.textContent = DL[os].label;
+  main.href = base + DL[os].file;
+
+  const others = document.getElementById("others");
+  const alts = Object.keys(DL).filter(k => k !== os && k !== (os === "linux" ? "" : "deb"));
+  others.innerHTML = "Also available: " + alts
+    .map(k => `<a href="${base + DL[k].file}">${DL[k].label.replace("Download for ", "")}</a>`)
+    .join(" · ");
+
+  document.getElementById("nav-github").href = `https://github.com/${REPO}`;
+  document.getElementById("foot-github").href = `https://github.com/${REPO}/releases`;
+
+  // Show the current version number if the GitHub API is reachable (optional).
+  fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
+    .then(r => r.ok ? r.json() : null)
+    .then(d => {
+      if (d && d.tag_name) {
+        document.getElementById("ver").textContent =
+          `${d.tag_name} · Free · Windows, macOS & Linux`;
+      }
+    })
+    .catch(() => {});
+</script>
+</body>
+</html>

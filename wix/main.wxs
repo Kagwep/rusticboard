@@ -1,0 +1,141 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<!--
+  Rustic Whiteboard installer definition (WiX v3, built via `cargo wix`).
+  Installs the app to Program Files, creates Start-menu AND desktop
+  shortcuts, registers the .wboard file association, and shows the
+  MIT license during setup.
+-->
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+  <Product
+      Id='*'
+      Name='Rustic Whiteboard'
+      UpgradeCode='CEB9E229-1181-46F7-B650-48F0AD383806'
+      Manufacturer='Rustic Whiteboard developers'
+      Language='1033'
+      Codepage='1252'
+      Version='$(var.Version)'>
+
+    <Package
+        Id='*'
+        Keywords='Installer'
+        Description='Rustic Whiteboard — a fast, native infinite-canvas whiteboard'
+        Manufacturer='Rustic Whiteboard developers'
+        InstallerVersion='450'
+        Languages='1033'
+        Compressed='yes'
+        InstallScope='perMachine'
+        SummaryCodepage='1252'/>
+
+    <MajorUpgrade
+        Schedule='afterInstallInitialize'
+        DowngradeErrorMessage='A newer version of Rustic Whiteboard is already installed.'/>
+
+    <Media Id='1' Cabinet='media1.cab' EmbedCab='yes'/>
+    <Property Id='DiskPrompt' Value='Rustic Whiteboard Installation'/>
+
+    <Directory Id='TARGETDIR' Name='SourceDir'>
+      <Directory Id='ProgramFiles64Folder'>
+        <Directory Id='APPLICATIONFOLDER' Name='Rustic Whiteboard'>
+
+          <Component Id='MainExe' Guid='*' Win64='yes'>
+            <File
+                Id='RusticWhiteboardExe'
+                Name='rustic-whiteboard.exe'
+                DiskId='1'
+                Source='$(var.CargoTargetBinDir)\rustic-whiteboard.exe'
+                KeyPath='yes'/>
+            <!-- .wboard file association: double-click a board to open it -->
+            <ProgId
+                Id='RusticWhiteboard.Board'
+                Description='Rustic Whiteboard board'
+                Icon='RusticWhiteboardExe'
+                Advertise='no'>
+              <Extension Id='wboard' ContentType='application/json'>
+                <Verb Id='open' Command='Open' TargetFile='RusticWhiteboardExe' Argument='"%1"'/>
+              </Extension>
+            </ProgId>
+          </Component>
+
+          <Component Id='LicenseFile' Guid='*' Win64='yes'>
+            <File
+                Id='LicenseTxt'
+                Name='LICENSE.txt'
+                DiskId='1'
+                Source='LICENSE'
+                KeyPath='yes'/>
+          </Component>
+
+        </Directory>
+      </Directory>
+
+      <!-- Start-menu shortcut -->
+      <Directory Id='ProgramMenuFolder'>
+        <Directory Id='AppProgramMenuFolder' Name='Rustic Whiteboard'>
+          <Component Id='StartMenuShortcut' Guid='85243CDD-5F1E-44A4-9413-E7F43AB502D7'>
+            <Shortcut
+                Id='StartMenuShortcutItem'
+                Name='Rustic Whiteboard'
+                Description='Fast native infinite-canvas whiteboard'
+                Target='[APPLICATIONFOLDER]rustic-whiteboard.exe'
+                WorkingDirectory='APPLICATIONFOLDER'
+                Icon='ProductICO'/>
+            <RemoveFolder Id='RemoveAppMenuFolder' On='uninstall'/>
+            <RegistryValue
+                Root='HKCU'
+                Key='Software\RusticWhiteboard'
+                Name='StartMenuShortcut'
+                Type='integer'
+                Value='1'
+                KeyPath='yes'/>
+          </Component>
+        </Directory>
+      </Directory>
+
+      <!-- Desktop shortcut -->
+      <Directory Id='DesktopFolder' Name='Desktop'>
+        <Component Id='DesktopShortcut' Guid='D37877FB-C8E6-46E8-91BB-8C5346BA3F84'>
+          <Shortcut
+              Id='DesktopShortcutItem'
+              Name='Rustic Whiteboard'
+              Description='Fast native infinite-canvas whiteboard'
+              Target='[APPLICATIONFOLDER]rustic-whiteboard.exe'
+              WorkingDirectory='APPLICATIONFOLDER'
+              Icon='ProductICO'/>
+          <RegistryValue
+              Root='HKCU'
+              Key='Software\RusticWhiteboard'
+              Name='DesktopShortcut'
+              Type='integer'
+              Value='1'
+              KeyPath='yes'/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature
+        Id='MainProgram'
+        Title='Rustic Whiteboard'
+        Description='The Rustic Whiteboard application.'
+        Level='1'
+        ConfigurableDirectory='APPLICATIONFOLDER'
+        Absent='disallow'
+        AllowAdvertise='no'
+        Display='expand'>
+      <ComponentRef Id='MainExe'/>
+      <ComponentRef Id='LicenseFile'/>
+      <ComponentRef Id='StartMenuShortcut'/>
+      <ComponentRef Id='DesktopShortcut'/>
+    </Feature>
+
+    <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
+
+    <Icon Id='ProductICO' SourceFile='assets\icon.ico'/>
+    <Property Id='ARPPRODUCTICON' Value='ProductICO'/>
+
+    <Property Id='WIXUI_INSTALLDIR' Value='APPLICATIONFOLDER'/>
+    <UI>
+      <UIRef Id='WixUI_InstallDir'/>
+    </UI>
+    <WixVariable Id='WixUILicenseRtf' Value='wix\License.rtf'/>
+  </Product>
+</Wix>

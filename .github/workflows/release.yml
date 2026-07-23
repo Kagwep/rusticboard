@@ -1,0 +1,165 @@
+name: Release
+
+# Builds installers for every OS when you push a version tag:
+#   git tag v0.3.0 && git push origin v0.3.0
+# Can also be run manually from the Actions tab (workflow_dispatch).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (.msi)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install WiX Toolset v3
+        run: choco install wixtoolset --no-progress -y
+
+      - name: Install cargo-wix
+        run: cargo install cargo-wix --locked
+
+      - name: Build MSI
+        run: cargo wix --nocapture
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi
+          path: target/wix/*.msi
+
+  linux:
+    name: Linux (.deb + AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libgtk-3-dev libfuse2 jq
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Build .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+
+      - name: Build AppImage
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp target/release/rustic-whiteboard AppDir/usr/bin/
+          cp packaging/rustic-whiteboard.desktop AppDir/
+          cp packaging/rustic-whiteboard.desktop AppDir/usr/share/applications/
+          cp assets/icon-256.png AppDir/rustic-whiteboard.png
+          cp assets/icon-256.png AppDir/usr/share/icons/hicolor/256x256/apps/rustic-whiteboard.png
+          cat > AppDir/AppRun << 'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/rustic-whiteboard" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract-and-run AppDir "rustic-whiteboard-${VERSION}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            target/debian/*.deb
+            *.AppImage
+
+  macos:
+    name: macOS (.dmg, universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build universal binary
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create -output rustic-whiteboard \
+            target/aarch64-apple-darwin/release/rustic-whiteboard \
+            target/x86_64-apple-darwin/release/rustic-whiteboard
+
+      - name: Build .app bundle and .dmg
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          APP="Rustic Whiteboard.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp rustic-whiteboard "$APP/Contents/MacOS/"
+          sed "s/__VERSION__/$VERSION/g" packaging/Info.plist > "$APP/Contents/Info.plist"
+
+          # icon.icns from the 256px master (upscaled 512 is fine for Dock)
+          mkdir icon.iconset
+          for s in 16 32 64 128 256 512; do
+            sips -z $s $s assets/icon-256.png --out "icon.iconset/icon_${s}x${s}.png" >/dev/null
+          done
+          iconutil -c icns icon.iconset -o "$APP/Contents/Resources/icon.icns"
+
+          # dmg with a drag-to-Applications link
+          mkdir dmg
+          cp -R "$APP" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Rustic Whiteboard" -srcfolder dmg -ov -format UDZO \
+            "rustic-whiteboard-${VERSION}-macos-universal.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: "*.dmg"
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # Stable-named copies so the website can link
+      # .../releases/latest/download/<name> without ever updating URLs.
+      - name: Create stable-named copies
+        run: |
+          cd artifacts
+          cp "$(ls *.msi | head -1)" rustic-whiteboard-windows-x64.msi
+          cp "$(ls *.dmg | head -1)" rustic-whiteboard-macos.dmg
+          cp "$(ls *.AppImage | head -1)" rustic-whiteboard-linux-x86_64.AppImage
+          cp "$(ls *.deb | head -1)" rustic-whiteboard-linux-amd64.deb
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            artifacts/**/*.msi
+            artifacts/**/*.deb
+            artifacts/**/*.AppImage
+            artifacts/**/*.dmg

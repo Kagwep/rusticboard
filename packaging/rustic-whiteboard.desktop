@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rustic Whiteboard
+Comment=Fast native infinite-canvas whiteboard
+Exec=rustic-whiteboard %f
+Icon=rustic-whiteboard
+Terminal=false
+Categories=Graphics;Office;
+StartupWMClass=rustic-whiteboard
