@@ -192,11 +192,13 @@
   const REPO = "Kagwep/rusticboard";
 
   const base = `https://github.com/${REPO}/releases/latest/download/`;
+  // Fallback stable names (the release workflow uploads copies under these);
+  // `match` picks the real asset out of the latest release via the GitHub API.
   const DL = {
-    windows: { label: "Download for Windows", file: "rustic-whiteboard-windows-x64.msi" },
-    mac:     { label: "Download for Mac",     file: "rustic-whiteboard-macos.dmg" },
-    linux:   { label: "Download for Linux",   file: "rustic-whiteboard-linux-x86_64.AppImage" },
-    deb:     { label: "Linux .deb",           file: "rustic-whiteboard-linux-amd64.deb" },
+    windows: { label: "Download for Windows", file: "rustic-whiteboard-windows-x64.msi",       match: n => n.endsWith(".msi") },
+    mac:     { label: "Download for Mac",     file: "rustic-whiteboard-macos.dmg",             match: n => n.endsWith(".dmg") },
+    linux:   { label: "Download for Linux",   file: "rustic-whiteboard-linux-x86_64.AppImage", match: n => n.endsWith(".AppImage") },
+    deb:     { label: "Linux .deb",           file: "rustic-whiteboard-linux-amd64.deb",       match: n => n.endsWith(".deb") },
   };
 
   const ua = navigator.userAgent;
@@ -204,27 +206,49 @@
   if (/Mac/i.test(ua)) os = "mac";
   else if (/Linux/i.test(ua) && !/Android/i.test(ua)) os = "linux";
 
-  const main = document.getElementById("main-dl");
-  main.textContent = DL[os].label;
-  main.href = base + DL[os].file;
+  const links = {};   // key -> { href, size? }
+  for (const k of Object.keys(DL)) links[k] = { href: base + DL[k].file };
 
-  const others = document.getElementById("others");
-  const alts = Object.keys(DL).filter(k => k !== os && k !== (os === "linux" ? "" : "deb"));
-  others.innerHTML = "Also available: " + alts
-    .map(k => `<a href="${base + DL[k].file}">${DL[k].label.replace("Download for ", "")}</a>`)
-    .join(" · ");
+  const fmtSize = b => b >= 1 << 20 ? `${(b / (1 << 20)).toFixed(0)} MB` : `${(b >> 10)} KB`;
+
+  function render(tag) {
+    const main = document.getElementById("main-dl");
+    main.textContent = DL[os].label;
+    main.href = links[os].href;
+
+    const bits = [tag, "Free"].filter(Boolean);
+    if (links[os].size) bits.push(fmtSize(links[os].size));
+    document.getElementById("ver").textContent =
+      bits.join(" · ") + (tag ? "" : " · Windows, macOS & Linux");
+
+    const others = document.getElementById("others");
+    const alts = Object.keys(DL).filter(k => k !== os && k !== (os === "linux" ? "" : "deb"));
+    others.innerHTML = "Also available: " + alts
+      .map(k => {
+        const size = links[k].size ? ` (${fmtSize(links[k].size)})` : "";
+        return `<a href="${links[k].href}">${DL[k].label.replace("Download for ", "")}${size}</a>`;
+      })
+      .join(" · ");
+  }
+
+  render(null);  // stable-name links work even if the API call below fails
 
   document.getElementById("nav-github").href = `https://github.com/${REPO}`;
   document.getElementById("foot-github").href = `https://github.com/${REPO}/releases`;
 
-  // Show the current version number if the GitHub API is reachable (optional).
+  // Resolve the real assets of the latest release so every option links to a
+  // file that actually exists (with its size), whatever it was named.
   fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
     .then(r => r.ok ? r.json() : null)
     .then(d => {
-      if (d && d.tag_name) {
-        document.getElementById("ver").textContent =
-          `${d.tag_name} · Free · Windows, macOS & Linux`;
+      if (!d || !Array.isArray(d.assets)) return;
+      for (const k of Object.keys(DL)) {
+        // Prefer the stable name when both it and a versioned copy exist.
+        const a = d.assets.find(x => x.name === DL[k].file) ||
+                  d.assets.find(x => DL[k].match(x.name));
+        if (a) links[k] = { href: a.browser_download_url, size: a.size };
       }
+      render(d.tag_name || null);
     })
     .catch(() => {});
 </script>
