@@ -1,5 +1,9 @@
 # Rustic Whiteboard
 
+[![Total downloads](https://img.shields.io/github/downloads/Kagwep/rusticboard/total?label=downloads&color=b7410e)](https://github.com/Kagwep/rusticboard/releases)
+[![Latest release](https://img.shields.io/github/v/release/Kagwep/rusticboard?color=2b2420)](https://github.com/Kagwep/rusticboard/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 A fast, native, Microsoft Whiteboard-style infinite canvas app written in Rust with [egui](https://github.com/emilk/egui).
 
 ![logo](assets/icon-256.png)
