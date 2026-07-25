@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -101,214 +101,6 @@ fn default_autosave_secs() -> u64 {
     60
 }
 
-/// TEMPORARY diagnostic (toggle with F9, or *View → Input probe*).
-///
-/// Shows the raw egui input stream so we can see how a pen actually reaches
-/// the app: whether it arrives as `Touch` events (Windows pointer path) or as
-/// ordinary pointer events (tablet running in mouse mode), whether it carries
-/// pressure, and — the important one — whether there is any hover position
-/// before the pen makes contact.
-///
-/// Delete this once the pen input path is settled.
-#[derive(Default)]
-struct InputProbe {
-    on: bool,
-    log: VecDeque<String>,
-    touches: usize,
-    moves: usize,
-    buttons: usize,
-    gone: usize,
-    last_force: Option<f32>,
-    max_force: f32,
-    devices: BTreeSet<String>,
-    /// Did we ever see a hover position while nothing was pressed?
-    hover_without_contact: bool,
-}
-
-impl InputProbe {
-    const LOG_MAX: usize = 26;
-
-    fn push(&mut self, line: String) {
-        if self.log.len() >= Self::LOG_MAX {
-            self.log.pop_front();
-        }
-        self.log.push_back(line);
-    }
-
-    fn capture(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.key_pressed(Key::F9)) {
-            self.on = !self.on;
-        }
-        if !self.on {
-            return;
-        }
-        let down = ctx.input(|i| i.pointer.any_down());
-        if !down && ctx.pointer_hover_pos().is_some() {
-            self.hover_without_contact = true;
-        }
-
-        let events = ctx.input(|i| i.events.clone());
-        let mut moved = 0usize;
-        for e in &events {
-            match e {
-                egui::Event::Touch {
-                    device_id,
-                    id,
-                    phase,
-                    pos,
-                    force,
-                } => {
-                    self.touches += 1;
-                    self.devices.insert(format!("{device_id:?}"));
-                    if let Some(f) = force {
-                        self.last_force = Some(*f);
-                        self.max_force = self.max_force.max(*f);
-                    }
-                    let f = force
-                        .map(|f| format!("{f:.3}"))
-                        .unwrap_or_else(|| "None".to_owned());
-                    self.push(format!(
-                        "Touch {phase:?} {id:?} ({:.0},{:.0}) force={f}",
-                        pos.x, pos.y
-                    ));
-                }
-                egui::Event::PointerButton { pos, pressed, .. } => {
-                    self.buttons += 1;
-                    let s = if *pressed { "DOWN" } else { "UP" };
-                    self.push(format!("PointerButton {s} ({:.0},{:.0})", pos.x, pos.y));
-                }
-                egui::Event::PointerGone => {
-                    self.gone += 1;
-                    self.push("PointerGone".to_owned());
-                }
-                egui::Event::PointerMoved(_) => {
-                    moved += 1;
-                    self.moves += 1;
-                }
-                _ => {}
-            }
-        }
-        if moved > 0 {
-            self.push(format!("PointerMoved x{moved}"));
-        }
-    }
-
-    /// Plain-text dump of everything the probe knows, for pasting back from
-    /// whichever machine actually has the pen.
-    fn report(&self, hover: Option<Pos2>, down: bool) -> String {
-        let mut s = String::from("=== Rustic Whiteboard input probe ===\n");
-        s.push_str(&format!(
-            "hover_pos          {}\n",
-            match hover {
-                Some(p) => format!("({:.0}, {:.0})", p.x, p.y),
-                None => "None".to_owned(),
-            }
-        ));
-        s.push_str(&format!("pointer down       {down}\n"));
-        s.push_str(&format!(
-            "hover w/o contact  {}\n",
-            if self.hover_without_contact {
-                "YES"
-            } else {
-                "no"
-            }
-        ));
-        s.push_str(&format!("Touch events       {}\n", self.touches));
-        s.push_str(&format!("PointerMoved       {}\n", self.moves));
-        s.push_str(&format!("PointerButton      {}\n", self.buttons));
-        s.push_str(&format!("PointerGone        {}\n", self.gone));
-        s.push_str(&format!(
-            "force last / max   {} / {:.3}\n",
-            self.last_force
-                .map(|f| format!("{f:.3}"))
-                .unwrap_or_else(|| "None".to_owned()),
-            self.max_force
-        ));
-        s.push_str(&format!("touch devices      {:?}\n", self.devices));
-        s.push_str("--- event stream ---\n");
-        for line in &self.log {
-            s.push_str(line);
-            s.push('\n');
-        }
-        s
-    }
-
-    fn ui(&mut self, ctx: &egui::Context) {
-        if !self.on {
-            return;
-        }
-        let hover = ctx.pointer_hover_pos();
-        let down = ctx.input(|i| i.pointer.any_down());
-        let mut open = true;
-        egui::Window::new("Input probe — View menu to toggle")
-            .open(&mut open)
-            .default_pos(pos2(20.0, 70.0))
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new(
-                        "PEN TEST — put the mouse down first.\n\
-                         1. Tap 'Reset counters' with the pen.\n\
-                         2. Hover the pen close WITHOUT touching — watch hover_pos.\n\
-                         3. Draw a slow stroke, pressing hard then soft.\n\
-                         4. Screenshot this panel.",
-                    )
-                    .italics(),
-                );
-                ui.separator();
-                let hov = match hover {
-                    Some(p) => format!("({:.0}, {:.0})", p.x, p.y),
-                    None => "None".to_owned(),
-                };
-                ui.monospace(format!("hover_pos          {hov}"));
-                ui.monospace(format!("pointer down       {down}"));
-                ui.monospace(format!(
-                    "hover w/o contact  {}   (since reset)",
-                    if self.hover_without_contact {
-                        "YES"
-                    } else {
-                        "no"
-                    }
-                ));
-                ui.separator();
-                ui.monospace(format!("Touch events       {}", self.touches));
-                ui.monospace(format!("PointerMoved       {}", self.moves));
-                ui.monospace(format!("PointerButton      {}", self.buttons));
-                ui.monospace(format!("PointerGone        {}", self.gone));
-                let lf = self
-                    .last_force
-                    .map(|f| format!("{f:.3}"))
-                    .unwrap_or_else(|| "None".to_owned());
-                ui.monospace(format!("force last / max   {lf} / {:.3}", self.max_force));
-                ui.monospace(format!("touch devices      {:?}", self.devices));
-                ui.separator();
-                ui.label(RichText::new("event stream (newest last)").weak());
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &self.log {
-                            ui.monospace(line);
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if ui.button("Reset counters").clicked() {
-                        let on = self.on;
-                        *self = InputProbe::default();
-                        self.on = on;
-                    }
-                    if ui.button("Copy report").clicked() {
-                        let report = self.report(hover, down);
-                        ui.output_mut(|o| o.copied_text = report);
-                    }
-                });
-            });
-        if !open {
-            self.on = false;
-        }
-    }
-}
-
 /// Screen <-> world transform for the current frame.
 #[derive(Clone, Copy)]
 struct Camera {
@@ -371,8 +163,6 @@ pub struct WhiteboardApp {
     file: Option<PathBuf>,
     dirty: bool,
     status_msg: Option<String>,
-    /// TEMPORARY: pen/touch input diagnostic. Remove with `InputProbe`.
-    probe: InputProbe,
 
     autosave: bool,
     autosave_secs: u64,
@@ -433,7 +223,6 @@ impl WhiteboardApp {
             file: None,
             dirty: false,
             status_msg: None,
-            probe: InputProbe::default(),
             autosave: false,
             autosave_secs: default_autosave_secs(),
             last_autosave: Instant::now(),
@@ -1194,15 +983,6 @@ impl WhiteboardApp {
                 }
                 if ui.button("Fit content").clicked() {
                     self.reset_view();
-                    ui.close_menu();
-                }
-                ui.separator();
-                // TEMPORARY: pen/touch input diagnostic.
-                if ui
-                    .selectable_label(self.probe.on, "Input probe")
-                    .clicked()
-                {
-                    self.probe.on = !self.probe.on;
                     ui.close_menu();
                 }
                 ui.separator();
@@ -2517,8 +2297,6 @@ fn icon_image(p: &egui::Painter, r: Rect, c: Color32) {
 
 impl eframe::App for WhiteboardApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // TEMPORARY: capture the raw input stream before anything consumes it.
-        self.probe.capture(ctx);
         self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
         egui::TopBottomPanel::top("menubar").show(ctx, |ui| self.menu_bar(ui));
@@ -2529,7 +2307,6 @@ impl eframe::App for WhiteboardApp {
         self.tool_island(ctx);
         self.zoom_island(ctx);
         self.hint_island(ctx);
-        self.probe.ui(ctx); // TEMPORARY
         self.autosave_tick(ctx);
     }
 
