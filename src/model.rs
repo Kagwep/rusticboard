@@ -21,6 +21,62 @@ impl InkStroke {
         self.widths.iter().copied().fold(self.width, f32::max)
     }
 
+    /// Half-width at a sample (falls back to the uniform `width`).
+    fn half_width_at(&self, i: usize) -> f32 {
+        self.widths.get(i).copied().unwrap_or(self.width) / 2.0
+    }
+
+    /// A new stroke made of the samples at `idx`, keeping colour and widths.
+    fn slice(&self, idx: &[usize]) -> InkStroke {
+        InkStroke {
+            points: idx.iter().map(|&i| self.points[i]).collect(),
+            color: self.color,
+            width: self.width,
+            widths: if self.widths.is_empty() {
+                Vec::new()
+            } else {
+                idx.iter().map(|&i| self.widths[i]).collect()
+            },
+        }
+    }
+
+    /// Rub out every part of the stroke lying within `radius` of the swept
+    /// segment `a`–`b`, returning whatever survives — which may be several
+    /// pieces if the eraser cut through the middle, or nothing at all.
+    ///
+    /// This is an *area* eraser: it takes away only what it touches, rather
+    /// than deleting the whole stroke on contact. Erasing along the sweep,
+    /// not just at `b`, keeps a fast drag from skipping gaps between frames.
+    pub fn erase_along(&self, a: Pos2, b: Pos2, radius: f32) -> Vec<InkStroke> {
+        let erased: Vec<bool> = self
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| dist_to_segment(*p, a, b) <= radius + self.half_width_at(i))
+            .collect();
+        if !erased.iter().any(|&e| e) {
+            return vec![self.clone()];
+        }
+
+        let mut pieces = Vec::new();
+        let mut run: Vec<usize> = Vec::new();
+        for (i, &gone) in erased.iter().enumerate() {
+            if gone {
+                // A lone surviving sample would render as a stray dot; drop it.
+                if run.len() >= 2 {
+                    pieces.push(self.slice(&run));
+                }
+                run.clear();
+            } else {
+                run.push(i);
+            }
+        }
+        if run.len() >= 2 {
+            pieces.push(self.slice(&run));
+        }
+        pieces
+    }
+
     /// Smooth frame-rate sampling artifacts into a rounded curve: a quadratic
     /// bezier through consecutive segment midpoints, with the raw sample as
     /// control point. Cuts corners into small arcs and never overshoots the
@@ -434,5 +490,60 @@ mod tests {
                 "apex {apex:?} was rounded away"
             );
         }
+    }
+
+    fn line(n: usize) -> InkStroke {
+        InkStroke {
+            points: (0..n).map(|i| pos2(i as f32 * 10.0, 0.0)).collect(),
+            color: Color32::BLACK,
+            width: 2.0,
+            widths: Vec::new(),
+        }
+    }
+
+    /// Erasing the middle of a stroke must leave the two ends behind, not
+    /// delete the whole thing.
+    #[test]
+    fn erase_splits_stroke_in_two() {
+        let s = line(11); // x = 0..100
+        let pieces = s.erase_along(pos2(50.0, 0.0), pos2(50.0, 0.0), 12.0);
+        assert_eq!(pieces.len(), 2, "expected the stroke to be cut in two");
+        assert!(pieces[0].points.iter().all(|p| p.x < 50.0));
+        assert!(pieces[1].points.iter().all(|p| p.x > 50.0));
+        // The erased samples are gone, everything else survives.
+        let kept: usize = pieces.iter().map(|p| p.points.len()).sum();
+        assert!(kept < 11 && kept >= 6, "kept {kept} of 11 samples");
+    }
+
+    /// An untouched stroke comes back whole and unchanged.
+    #[test]
+    fn erase_misses_leave_stroke_intact() {
+        let s = line(11);
+        let pieces = s.erase_along(pos2(50.0, 500.0), pos2(60.0, 500.0), 12.0);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].points.len(), 11);
+    }
+
+    /// Sweeping the length of a stroke erases all of it.
+    #[test]
+    fn erase_sweep_removes_everything() {
+        let s = line(11);
+        let pieces = s.erase_along(pos2(0.0, 0.0), pos2(100.0, 0.0), 12.0);
+        assert!(pieces.is_empty(), "expected nothing to survive");
+    }
+
+    /// A fast drag between frames must erase along the whole sweep, not just
+    /// at the end point — otherwise it leaves untouched gaps behind.
+    #[test]
+    fn erase_follows_the_sweep_not_just_the_endpoint() {
+        let s = InkStroke {
+            points: (0..11).map(|i| pos2(50.0, i as f32 * 10.0)).collect(),
+            color: Color32::BLACK,
+            width: 2.0,
+            widths: Vec::new(),
+        };
+        // Eraser swept across the middle of the vertical stroke.
+        let pieces = s.erase_along(pos2(0.0, 50.0), pos2(100.0, 50.0), 8.0);
+        assert_eq!(pieces.len(), 2, "sweep should cut the stroke");
     }
 }
