@@ -1,6 +1,7 @@
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, Button, Color32, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers,
@@ -83,6 +84,229 @@ struct Settings {
     note_color: Color32,
     text_size: f32,
     shape_fill: bool,
+    #[serde(default)]
+    autosave: bool,
+    #[serde(default = "default_autosave_secs")]
+    autosave_secs: u64,
+}
+
+const AUTOSAVE_INTERVALS: [(u64, &str); 4] = [
+    (30, "Every 30 seconds"),
+    (60, "Every minute"),
+    (300, "Every 5 minutes"),
+    (600, "Every 10 minutes"),
+];
+
+fn default_autosave_secs() -> u64 {
+    60
+}
+
+/// TEMPORARY diagnostic (toggle with F9, or *View → Input probe*).
+///
+/// Shows the raw egui input stream so we can see how a pen actually reaches
+/// the app: whether it arrives as `Touch` events (Windows pointer path) or as
+/// ordinary pointer events (tablet running in mouse mode), whether it carries
+/// pressure, and — the important one — whether there is any hover position
+/// before the pen makes contact.
+///
+/// Delete this once the pen input path is settled.
+#[derive(Default)]
+struct InputProbe {
+    on: bool,
+    log: VecDeque<String>,
+    touches: usize,
+    moves: usize,
+    buttons: usize,
+    gone: usize,
+    last_force: Option<f32>,
+    max_force: f32,
+    devices: BTreeSet<String>,
+    /// Did we ever see a hover position while nothing was pressed?
+    hover_without_contact: bool,
+}
+
+impl InputProbe {
+    const LOG_MAX: usize = 26;
+
+    fn push(&mut self, line: String) {
+        if self.log.len() >= Self::LOG_MAX {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
+    fn capture(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(Key::F9)) {
+            self.on = !self.on;
+        }
+        if !self.on {
+            return;
+        }
+        let down = ctx.input(|i| i.pointer.any_down());
+        if !down && ctx.pointer_hover_pos().is_some() {
+            self.hover_without_contact = true;
+        }
+
+        let events = ctx.input(|i| i.events.clone());
+        let mut moved = 0usize;
+        for e in &events {
+            match e {
+                egui::Event::Touch {
+                    device_id,
+                    id,
+                    phase,
+                    pos,
+                    force,
+                } => {
+                    self.touches += 1;
+                    self.devices.insert(format!("{device_id:?}"));
+                    if let Some(f) = force {
+                        self.last_force = Some(*f);
+                        self.max_force = self.max_force.max(*f);
+                    }
+                    let f = force
+                        .map(|f| format!("{f:.3}"))
+                        .unwrap_or_else(|| "None".to_owned());
+                    self.push(format!(
+                        "Touch {phase:?} {id:?} ({:.0},{:.0}) force={f}",
+                        pos.x, pos.y
+                    ));
+                }
+                egui::Event::PointerButton { pos, pressed, .. } => {
+                    self.buttons += 1;
+                    let s = if *pressed { "DOWN" } else { "UP" };
+                    self.push(format!("PointerButton {s} ({:.0},{:.0})", pos.x, pos.y));
+                }
+                egui::Event::PointerGone => {
+                    self.gone += 1;
+                    self.push("PointerGone".to_owned());
+                }
+                egui::Event::PointerMoved(_) => {
+                    moved += 1;
+                    self.moves += 1;
+                }
+                _ => {}
+            }
+        }
+        if moved > 0 {
+            self.push(format!("PointerMoved x{moved}"));
+        }
+    }
+
+    /// Plain-text dump of everything the probe knows, for pasting back from
+    /// whichever machine actually has the pen.
+    fn report(&self, hover: Option<Pos2>, down: bool) -> String {
+        let mut s = String::from("=== Rustic Whiteboard input probe ===\n");
+        s.push_str(&format!(
+            "hover_pos          {}\n",
+            match hover {
+                Some(p) => format!("({:.0}, {:.0})", p.x, p.y),
+                None => "None".to_owned(),
+            }
+        ));
+        s.push_str(&format!("pointer down       {down}\n"));
+        s.push_str(&format!(
+            "hover w/o contact  {}\n",
+            if self.hover_without_contact {
+                "YES"
+            } else {
+                "no"
+            }
+        ));
+        s.push_str(&format!("Touch events       {}\n", self.touches));
+        s.push_str(&format!("PointerMoved       {}\n", self.moves));
+        s.push_str(&format!("PointerButton      {}\n", self.buttons));
+        s.push_str(&format!("PointerGone        {}\n", self.gone));
+        s.push_str(&format!(
+            "force last / max   {} / {:.3}\n",
+            self.last_force
+                .map(|f| format!("{f:.3}"))
+                .unwrap_or_else(|| "None".to_owned()),
+            self.max_force
+        ));
+        s.push_str(&format!("touch devices      {:?}\n", self.devices));
+        s.push_str("--- event stream ---\n");
+        for line in &self.log {
+            s.push_str(line);
+            s.push('\n');
+        }
+        s
+    }
+
+    fn ui(&mut self, ctx: &egui::Context) {
+        if !self.on {
+            return;
+        }
+        let hover = ctx.pointer_hover_pos();
+        let down = ctx.input(|i| i.pointer.any_down());
+        let mut open = true;
+        egui::Window::new("Input probe — View menu to toggle")
+            .open(&mut open)
+            .default_pos(pos2(20.0, 70.0))
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "PEN TEST — put the mouse down first.\n\
+                         1. Tap 'Reset counters' with the pen.\n\
+                         2. Hover the pen close WITHOUT touching — watch hover_pos.\n\
+                         3. Draw a slow stroke, pressing hard then soft.\n\
+                         4. Screenshot this panel.",
+                    )
+                    .italics(),
+                );
+                ui.separator();
+                let hov = match hover {
+                    Some(p) => format!("({:.0}, {:.0})", p.x, p.y),
+                    None => "None".to_owned(),
+                };
+                ui.monospace(format!("hover_pos          {hov}"));
+                ui.monospace(format!("pointer down       {down}"));
+                ui.monospace(format!(
+                    "hover w/o contact  {}   (since reset)",
+                    if self.hover_without_contact {
+                        "YES"
+                    } else {
+                        "no"
+                    }
+                ));
+                ui.separator();
+                ui.monospace(format!("Touch events       {}", self.touches));
+                ui.monospace(format!("PointerMoved       {}", self.moves));
+                ui.monospace(format!("PointerButton      {}", self.buttons));
+                ui.monospace(format!("PointerGone        {}", self.gone));
+                let lf = self
+                    .last_force
+                    .map(|f| format!("{f:.3}"))
+                    .unwrap_or_else(|| "None".to_owned());
+                ui.monospace(format!("force last / max   {lf} / {:.3}", self.max_force));
+                ui.monospace(format!("touch devices      {:?}", self.devices));
+                ui.separator();
+                ui.label(RichText::new("event stream (newest last)").weak());
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            ui.monospace(line);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Reset counters").clicked() {
+                        let on = self.on;
+                        *self = InputProbe::default();
+                        self.on = on;
+                    }
+                    if ui.button("Copy report").clicked() {
+                        let report = self.report(hover, down);
+                        ui.output_mut(|o| o.copied_text = report);
+                    }
+                });
+            });
+        if !open {
+            self.on = false;
+        }
+    }
 }
 
 /// Screen <-> world transform for the current frame.
@@ -123,14 +347,22 @@ pub struct WhiteboardApp {
 
     // Transient interaction state
     current_stroke: Option<InkStroke>,
-    /// Smoothed velocity→width factor for the in-progress pen stroke.
+    /// Smoothed width factor for the in-progress pen stroke.
     ink_ema: f32,
+    /// Has the current stroke seen real stylus pressure? Decided per stroke, so
+    /// switching between pen and mouse picks the right source each time.
+    pressure_seen: bool,
     shape_start: Option<Pos2>,
     selected: Option<usize>,
     editing: Option<usize>,
     pending_focus: bool,
     erase_active: bool,
+    /// Previous eraser position (world), so we can erase along the sweep.
+    erase_prev: Option<Pos2>,
     moving: bool,
+    /// Elements riding along with the element being dragged — the contents of
+    /// a sticky note travel with the note.
+    move_group: Vec<usize>,
     panning: bool,
     resizing: bool,
     last_canvas: Rect,
@@ -139,6 +371,13 @@ pub struct WhiteboardApp {
     file: Option<PathBuf>,
     dirty: bool,
     status_msg: Option<String>,
+    /// TEMPORARY: pen/touch input diagnostic. Remove with `InputProbe`.
+    probe: InputProbe,
+
+    autosave: bool,
+    autosave_secs: u64,
+    /// When the autosave timer last fired (or was last reset).
+    last_autosave: Instant,
 }
 
 impl WhiteboardApp {
@@ -178,12 +417,15 @@ impl WhiteboardApp {
             zoom: 1.0,
             current_stroke: None,
             ink_ema: 1.0,
+            pressure_seen: false,
             shape_start: None,
             selected: None,
             editing: None,
             pending_focus: false,
             erase_active: false,
+            erase_prev: None,
             moving: false,
+            move_group: Vec::new(),
             panning: false,
             resizing: false,
             last_canvas: Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)),
@@ -191,6 +433,10 @@ impl WhiteboardApp {
             file: None,
             dirty: false,
             status_msg: None,
+            probe: InputProbe::default(),
+            autosave: false,
+            autosave_secs: default_autosave_secs(),
+            last_autosave: Instant::now(),
         };
         if let Some(storage) = cc.storage {
             if let Some(s) = eframe::get_value::<Settings>(storage, "settings") {
@@ -202,6 +448,8 @@ impl WhiteboardApp {
                 app.note_color = s.note_color;
                 app.text_size = s.text_size;
                 app.shape_fill = s.shape_fill;
+                app.autosave = s.autosave;
+                app.autosave_secs = s.autosave_secs.max(5);
             }
         }
         // Opened via file association / double-clicked .wboard file?
@@ -224,7 +472,17 @@ impl WhiteboardApp {
             note_color: self.note_color,
             text_size: self.text_size,
             shape_fill: self.shape_fill,
+            autosave: self.autosave,
+            autosave_secs: self.autosave_secs,
         }
+    }
+
+    fn autosave_label(&self) -> String {
+        AUTOSAVE_INTERVALS
+            .iter()
+            .find(|(s, _)| *s == self.autosave_secs)
+            .map(|(_, l)| l.to_lowercase())
+            .unwrap_or_else(|| format!("every {}s", self.autosave_secs))
     }
 
     fn camera(&self, rect: Rect) -> Camera {
@@ -241,6 +499,68 @@ impl WhiteboardApp {
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Rustic Whiteboard".to_owned())
+    }
+
+    /// Indices of the elements written on the sticky note at `idx`: anything
+    /// drawn after it (so, on top) that sits entirely within its bounds. These
+    /// move with the note, so dragging it doesn't leave your notes behind.
+    ///
+    /// Full containment rather than mere overlap, deliberately — a long stroke
+    /// that just happens to cross a note isn't part of it.
+    fn note_contents(&self, idx: usize) -> Vec<usize> {
+        let Some(Element::Note(n)) = self.elements.get(idx) else {
+            return Vec::new();
+        };
+        let note = Rect::from_min_size(n.pos, n.size).expand(2.0);
+        ((idx + 1)..self.elements.len())
+            .filter(|&j| {
+                let b = self.elements[j].bounds();
+                b.is_positive() && note.contains(b.min) && note.contains(b.max)
+            })
+            .collect()
+    }
+
+    /// Rub out the area swept between two world points.
+    ///
+    /// Ink is erased where the eraser actually passes, splitting a stroke into
+    /// the pieces that survive. Everything else — shapes, notes, text, images —
+    /// can't be cut in half, so those are removed whole when touched.
+    fn erase_area(&mut self, from: Pos2, to: Pos2, radius: f32) {
+        let mut changed = false;
+        let mut kept: Vec<Element> = Vec::with_capacity(self.elements.len());
+        for elem in &self.elements {
+            match elem {
+                Element::Ink(s) => {
+                    let pieces = s.erase_along(from, to, radius);
+                    let untouched =
+                        pieces.len() == 1 && pieces[0].points.len() == s.points.len();
+                    if !untouched {
+                        changed = true;
+                    }
+                    kept.extend(pieces.into_iter().map(Element::Ink));
+                }
+                other => {
+                    if other.hit(to, radius) || other.hit(from, radius) {
+                        changed = true;
+                    } else {
+                        kept.push(other.clone());
+                    }
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        // One undo step per eraser gesture, not per frame.
+        if !self.erase_active {
+            self.snapshot();
+            self.erase_active = true;
+        } else {
+            self.dirty = true;
+        }
+        self.elements = kept;
+        self.selected = None;
+        self.editing = None;
     }
 
     // ---------- history ----------
@@ -286,20 +606,59 @@ impl WhiteboardApp {
                 .save_file()
         });
         let Some(path) = path else { return };
+        match self.write_board(&path) {
+            Ok(()) => {
+                self.file = Some(path);
+                self.dirty = false;
+                self.last_autosave = Instant::now();
+                self.status_msg = None;
+            }
+            Err(e) => self.status_msg = Some(format!("Save failed: {e}")),
+        }
+    }
+
+    /// Serialize the board to `path`. No dialogs, no state changes.
+    fn write_board(&self, path: &Path) -> Result<(), String> {
         let board = BoardFile {
             version: 2,
             elements: self.elements.clone(),
         };
-        match serde_json::to_vec_pretty(&board).map_err(|e| e.to_string()) {
-            Ok(bytes) => match std::fs::write(&path, bytes) {
-                Ok(()) => {
-                    self.file = Some(path);
-                    self.dirty = false;
-                    self.status_msg = None;
-                }
-                Err(e) => self.status_msg = Some(format!("Save failed: {e}")),
-            },
-            Err(e) => self.status_msg = Some(format!("Save failed: {e}")),
+        let bytes = serde_json::to_vec_pretty(&board).map_err(|e| e.to_string())?;
+        std::fs::write(path, bytes).map_err(|e| e.to_string())
+    }
+
+    /// Save silently on the autosave timer. Only ever writes over the board's
+    /// existing file — an unsaved board is left alone rather than prompting.
+    fn autosave_tick(&mut self, ctx: &egui::Context) {
+        if !self.autosave {
+            return;
+        }
+        let interval = Duration::from_secs(self.autosave_secs.max(5));
+        // Keep the frame loop alive so the timer fires while the app sits idle.
+        if self.dirty && self.file.is_some() {
+            ctx.request_repaint_after(interval);
+        }
+        if !self.dirty || self.last_autosave.elapsed() < interval {
+            return;
+        }
+        // Don't write mid-gesture — wait for the stroke/drag to finish.
+        if self.current_stroke.is_some()
+            || self.moving
+            || self.resizing
+            || self.shape_start.is_some()
+        {
+            return;
+        }
+        let Some(path) = self.file.clone() else {
+            return;
+        };
+        self.last_autosave = Instant::now();
+        match self.write_board(&path) {
+            Ok(()) => {
+                self.dirty = false;
+                self.status_msg = None;
+            }
+            Err(e) => self.status_msg = Some(format!("Auto-save failed: {e}")),
         }
     }
 
@@ -328,6 +687,7 @@ impl WhiteboardApp {
                 self.textures.clear();
                 self.file = Some(path);
                 self.dirty = false;
+                self.last_autosave = Instant::now();
                 self.status_msg = None;
                 self.reset_view();
             }
@@ -345,6 +705,7 @@ impl WhiteboardApp {
         self.textures.clear();
         self.file = None;
         self.dirty = false;
+        self.last_autosave = Instant::now();
         self.status_msg = None;
         self.pan = Vec2::ZERO;
         self.zoom = 1.0;
@@ -700,6 +1061,42 @@ impl WhiteboardApp {
                     ui.close_menu();
                 }
                 ui.separator();
+                // No arrow glyph in the label — egui draws its own submenu arrow.
+                ui.menu_button(
+                    if self.autosave {
+                        "Auto-save: On"
+                    } else {
+                        "Auto-save: Off"
+                    },
+                    |ui| {
+                        if ui.checkbox(&mut self.autosave, "Auto-save").changed() {
+                            self.last_autosave = Instant::now();
+                            self.status_msg = Some(if self.autosave {
+                                format!("Auto-save on — {}", self.autosave_label())
+                            } else {
+                                "Auto-save off".to_owned()
+                            });
+                        }
+                        ui.separator();
+                        for (secs, label) in AUTOSAVE_INTERVALS {
+                            if ui
+                                .selectable_label(self.autosave_secs == secs, label)
+                                .clicked()
+                            {
+                                self.autosave_secs = secs;
+                                self.last_autosave = Instant::now();
+                                ui.close_menu();
+                            }
+                        }
+                        if self.file.is_none() {
+                            ui.separator();
+                            ui.weak(
+                                "Save the board once first — auto-save\nreuses that file and never prompts.",
+                            );
+                        }
+                    },
+                );
+                ui.separator();
                 ui.menu_button("Export", |ui| {
                     if ui.button("PNG image…").clicked() {
                         self.export(ExportKind::Png);
@@ -797,6 +1194,15 @@ impl WhiteboardApp {
                 }
                 if ui.button("Fit content").clicked() {
                     self.reset_view();
+                    ui.close_menu();
+                }
+                ui.separator();
+                // TEMPORARY: pen/touch input diagnostic.
+                if ui
+                    .selectable_label(self.probe.on, "Input probe")
+                    .clicked()
+                {
+                    self.probe.on = !self.probe.on;
                     ui.close_menu();
                 }
                 ui.separator();
@@ -1169,11 +1575,13 @@ impl WhiteboardApp {
         // Eraser cursor
         if self.tool == Tool::Eraser {
             if let Some(p) = response.hover_pos() {
-                painter.circle_stroke(p, 16.0, Stroke::new(1.2, Color32::from_gray(120)));
+                cursor_ring(&painter, p, 16.0);
             }
         }
 
-        // Pen/highlighter cursor: a dot previewing the stroke color and width
+        // Pen/highlighter cursor: just the hotspot dot, previewing the stroke
+        // colour and width. The tool itself is identified by the toolbar, not
+        // by anything hanging off the cursor.
         if matches!(self.tool, Tool::Pen | Tool::Highlighter) {
             if let Some(p) = response.hover_pos() {
                 let (color, width) = if self.tool == Tool::Pen {
@@ -1181,9 +1589,9 @@ impl WhiteboardApp {
                 } else {
                     (self.hl_color, self.hl_width)
                 };
-                let r = (width * cam.zoom * 0.5).max(2.0);
-                painter.circle_filled(p, r, color);
-                painter.circle_stroke(p, r, Stroke::new(1.0, Color32::from_gray(120)));
+                // True stroke radius, so the dot is the size of the mark it makes.
+                let r = (width * cam.zoom * 0.5).clamp(1.5, 120.0);
+                cursor_dot(&painter, p, r, color);
             }
         }
 
@@ -1207,16 +1615,48 @@ impl WhiteboardApp {
 
     /// Velocity-sensitive ink: slow, deliberate strokes lay down bold ink,
     /// fast flicks thin out — like a real felt pen, no pressure hardware needed.
-    const INK_BOLD: f32 = 1.45; // width factor when the pen dwells
-    const INK_THIN: f32 = 0.60; // width factor at speed
+    const INK_BOLD: f32 = 1.45; // width factor when the pen dwells / presses hard
+    const INK_THIN: f32 = 0.60; // width factor at speed / feather touch
     const INK_V_REF: f32 = 900.0; // screen px/s at which thinning saturates
+    /// Normal handwriting sits low on a stylus' pressure range, so pull the
+    /// mid-range up rather than mapping pressure straight through.
+    const INK_GAMMA: f32 = 0.65;
 
-    /// Current target width factor from pointer speed, smoothed so the
-    /// outline doesn't jitter sample to sample.
+    /// Real stylus pressure reported this frame, if the device sends any.
+    ///
+    /// Windows delivers pen input as touch events carrying `force`; a mouse
+    /// sends none at all, and a pen with no pressure sensor reports a flat
+    /// zero. Both of those are rejected here, which is what leaves the
+    /// velocity simulation in charge.
+    fn pen_force(ui: &egui::Ui) -> Option<f32> {
+        ui.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::Touch {
+                    force: Some(f),
+                    phase: egui::TouchPhase::Start | egui::TouchPhase::Move,
+                    ..
+                } if *f > 0.0 => Some(*f),
+                _ => None,
+            })
+        })
+    }
+
+    /// Current target width factor, smoothed so the outline doesn't jitter
+    /// sample to sample. Prefers real pen pressure and falls back to the
+    /// velocity simulation when the hardware doesn't report any.
     fn ink_width_factor(&mut self, ui: &egui::Ui) -> f32 {
-        let vel = ui.input(|i| i.pointer.velocity()).length();
-        let target =
-            Self::INK_THIN + (Self::INK_BOLD - Self::INK_THIN) * (-vel / Self::INK_V_REF).exp();
+        let target = if let Some(f) = Self::pen_force(ui) {
+            self.pressure_seen = true;
+            Self::INK_THIN
+                + (Self::INK_BOLD - Self::INK_THIN) * f.clamp(0.0, 1.0).powf(Self::INK_GAMMA)
+        } else if self.pressure_seen {
+            // Pressure is driving this stroke but this frame carried no sample.
+            // Hold steady rather than letting velocity fight the pen.
+            self.ink_ema
+        } else {
+            let vel = ui.input(|i| i.pointer.velocity()).length();
+            Self::INK_THIN + (Self::INK_BOLD - Self::INK_THIN) * (-vel / Self::INK_V_REF).exp()
+        };
         self.ink_ema += 0.3 * (target - self.ink_ema);
         self.ink_ema
     }
@@ -1250,6 +1690,8 @@ impl WhiteboardApp {
                         // events, which include the path from the origin here.
                         // The pen lands before it moves: start bold, like ink pooling.
                         self.ink_ema = Self::INK_BOLD;
+                        // Re-decide pressure vs velocity for each new stroke.
+                        self.pressure_seen = false;
                         let widths = if pen {
                             vec![width * self.ink_ema]
                         } else {
@@ -1326,19 +1768,16 @@ impl WhiteboardApp {
                 let radius = 16.0 / self.zoom;
                 if response.dragged_by(PointerButton::Primary) || response.clicked() {
                     if let Some(w) = world {
-                        if self.elements.iter().any(|e| e.hit(w, radius)) {
-                            if !self.erase_active {
-                                self.snapshot();
-                                self.erase_active = true;
-                            }
-                            self.elements.retain(|e| !e.hit(w, radius));
-                            self.selected = None;
-                            self.editing = None;
-                        }
+                        // Erase along the sweep since the last sample, so a fast
+                        // drag doesn't leave untouched gaps between frames.
+                        let from = self.erase_prev.unwrap_or(w);
+                        self.erase_area(from, w, radius);
+                        self.erase_prev = Some(w);
                     }
                 }
                 if !ui.input(|i| i.pointer.primary_down()) {
                     self.erase_active = false;
+                    self.erase_prev = None;
                 }
             }
 
@@ -1442,6 +1881,7 @@ impl WhiteboardApp {
                                 self.selected = Some(idx);
                                 self.snapshot();
                                 self.moving = true;
+                                self.move_group = self.note_contents(idx);
                             }
                         } else {
                             self.panning = true;
@@ -1457,6 +1897,12 @@ impl WhiteboardApp {
                             if idx < self.elements.len() {
                                 self.elements[idx].translate(delta);
                             }
+                            // Anything written on a sticky note travels with it.
+                            for &j in &self.move_group {
+                                if j < self.elements.len() {
+                                    self.elements[j].translate(delta);
+                                }
+                            }
                         }
                     } else if self.panning {
                         self.pan -= delta;
@@ -1464,6 +1910,7 @@ impl WhiteboardApp {
                 }
                 if response.drag_stopped_by(PointerButton::Primary) {
                     self.moving = false;
+                    self.move_group.clear();
                     self.panning = false;
                     self.resizing = false;
                 }
@@ -1857,6 +2304,31 @@ fn color_swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> bool {
     resp.clicked()
 }
 
+// ---------- canvas cursors ----------
+//
+// Every cursor part is drawn twice: a light halo underneath, then the shape on
+// top. That keeps it legible over dark ink, photos and sticky notes alike, and
+// makes it obviously a cursor rather than something drawn on the board.
+
+const CURSOR_HALO: Color32 = Color32::from_rgb(255, 255, 255);
+const CURSOR_EDGE: Color32 = Color32::from_rgb(70, 70, 70);
+
+/// The hotspot dot: a filled disc in the stroke colour, wrapped in a white
+/// band and a thin dark rim. Those highlighted edges are what separate it from
+/// an identical blob of ink already on the board.
+fn cursor_dot(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
+    p.circle_filled(c, r + 1.3, CURSOR_HALO);
+    p.circle_stroke(c, r + 1.3, Stroke::new(0.7, CURSOR_EDGE));
+    p.circle_filled(c, r, color);
+}
+
+/// Hollow ring showing the eraser's reach.
+fn cursor_ring(p: &egui::Painter, c: Pos2, r: f32) {
+    p.circle_stroke(c, r, Stroke::new(3.0, CURSOR_HALO));
+    p.circle_stroke(c, r, Stroke::new(1.4, CURSOR_EDGE));
+}
+
+
 fn icon_grip(p: &egui::Painter, r: Rect, c: Color32) {
     for iy in 0..3 {
         for ix in 0..2 {
@@ -1881,20 +2353,48 @@ fn icon_select(p: &egui::Painter, r: Rect, c: Color32) {
 
 /// Pen with its nib tinted in the currently selected ink color,
 /// plus an ink underline bar (Office-style).
+/// An actual pen: nib in the ink colour, a collar, then a barrel with a
+/// squared-off cap. Drawn as outlined bodies rather than a bare shaft so it
+/// never reads as an arrow.
 fn icon_pen(p: &egui::Painter, r: Rect, body: Color32, ink: Color32) {
-    let tip = r.left_bottom() + vec2(1.0, -1.0);
-    let top = r.right_top() + vec2(-1.0, 1.0);
+    let tip = r.left_bottom() + vec2(1.5, -1.5);
+    let top = r.right_top() + vec2(-1.5, 1.5);
     let dir = (top - tip).normalized();
-    let perp = vec2(-dir.y, dir.x);
-    let heel = tip + dir * (r.width() * 0.40);
-    // colored nib
+    let n = vec2(-dir.y, dir.x);
+    let len = (top - tip).length();
+    let outline = Stroke::new(1.3, body);
+
+    let nib_base = tip + dir * (len * 0.26);
+    let collar = tip + dir * (len * 0.36);
+
+    // Barrel, tapering very slightly towards the cap.
     p.add(egui::Shape::convex_polygon(
-        vec![tip, heel + perp * 3.0, heel - perp * 3.0],
-        ink,
-        Stroke::NONE,
+        vec![
+            collar + n * 3.4,
+            top + n * 2.8,
+            top - n * 2.8,
+            collar - n * 3.4,
+        ],
+        Color32::TRANSPARENT,
+        outline,
     ));
-    // neutral shaft
-    p.line_segment([heel, top], Stroke::new(3.0, body));
+    // Collar between barrel and nib.
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            nib_base + n * 3.1,
+            collar + n * 3.4,
+            collar - n * 3.4,
+            nib_base - n * 3.1,
+        ],
+        Color32::TRANSPARENT,
+        outline,
+    ));
+    // Nib, filled with the colour it lays down.
+    p.add(egui::Shape::convex_polygon(
+        vec![tip, nib_base + n * 3.1, nib_base - n * 3.1],
+        ink,
+        outline,
+    ));
     // ink underline
     p.line_segment(
         [
@@ -1921,17 +2421,40 @@ fn icon_highlighter(p: &egui::Painter, r: Rect, body: Color32, band: Color32) {
     );
 }
 
+/// A block eraser held at an angle: a filled rubber end, a collar, and the
+/// holder above it. The two-part body is what stops it reading as a plain
+/// quadrilateral — i.e. as another shape tool.
 fn icon_eraser(p: &egui::Painter, r: Rect, c: Color32) {
-    let pts = vec![
-        pos2(r.left() + r.width() * 0.3, r.top()),
-        pos2(r.right(), r.top()),
-        pos2(r.right() - r.width() * 0.3, r.bottom()),
-        pos2(r.left(), r.bottom()),
-    ];
+    let s = Stroke::new(1.4, c);
+    let d = vec2(0.766, -0.643); // tilted, like a hand holding it
+    let n = vec2(-d.y, d.x);
+    let hw = 4.3;
+
+    let tip = pos2(r.left() + 2.5, r.bottom() - 2.0);
+    let collar = tip + d * 7.5;
+    let heel = tip + d * 16.0;
+
+    // Rubber end, filled so it reads as the business end.
     p.add(egui::Shape::convex_polygon(
-        pts,
-        translucent(c, 40),
-        Stroke::new(1.5, c),
+        vec![
+            tip + n * hw,
+            collar + n * hw,
+            collar - n * hw,
+            tip - n * hw,
+        ],
+        translucent(c, 55),
+        s,
+    ));
+    // Holder above the collar, left hollow.
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            collar + n * hw,
+            heel + n * hw,
+            heel - n * hw,
+            collar - n * hw,
+        ],
+        Color32::TRANSPARENT,
+        s,
     ));
 }
 
@@ -1994,6 +2517,8 @@ fn icon_image(p: &egui::Painter, r: Rect, c: Color32) {
 
 impl eframe::App for WhiteboardApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // TEMPORARY: capture the raw input stream before anything consumes it.
+        self.probe.capture(ctx);
         self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
         egui::TopBottomPanel::top("menubar").show(ctx, |ui| self.menu_bar(ui));
@@ -2004,6 +2529,8 @@ impl eframe::App for WhiteboardApp {
         self.tool_island(ctx);
         self.zoom_island(ctx);
         self.hint_island(ctx);
+        self.probe.ui(ctx); // TEMPORARY
+        self.autosave_tick(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

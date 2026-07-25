@@ -30,6 +30,7 @@ Installers for every OS are on the [releases page](https://github.com/Kagwep/rus
 - **Select tool** — click to select, drag to move, corner handle to resize, double-click to edit text, `Del` to delete
 - **Undo / Redo** — up to 100 steps
 - **Save / Open** — JSON-based `.wboard` files (drag one onto the window to open it)
+- **Auto-save** — optional, toggled in *File → Auto-save* with a 30 s / 1 min / 5 min / 10 min interval; writes silently over the board's own file (save it once first), and the setting is remembered between sessions
 - **Export** — PNG, SVG, PDF, standalone HTML, or a full ZIP bundle (png + svg + pdf + html + json) via *File → Export*
 - **Movable toolbar** — dock it bottom, top, left, or right (grip button or *View → Toolbar position*); remembered between sessions
 
